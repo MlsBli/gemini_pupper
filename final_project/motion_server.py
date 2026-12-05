@@ -4,8 +4,8 @@ Phase 5 (live path). Runs on the laptop, on the same Wi-Fi as Pupper. The robot'
 new_motion tool (lab/new_motion.py) sends it a request; it answers with a policy.json
 the robot can load, or with why not. For every request:
 
-  1. keyframes   Gemini writes them (kflib's keyframe prompt), the gate checks the
-                 motion, up to 3 attempts (kflib.pipeline.request_to_motion)
+  1. the motion  Gemini writes a script (walking, poses, pauses: kflib.script), the checks
+                 answer, up to 3 attempts (kflib.script_pipeline.request_to_script)
   2. the file    the general tracker's weights (from TEMPLATE, any exported policy of
                  that tracker) with this motion embedded (kflib.policy_file)
   3. checks      same deploy contract as a course trick, reference tilt at most 45 deg
@@ -65,7 +65,8 @@ class MotionMaker:
   def make(self, request: str) -> dict:
     """The whole pipeline for one request; returns what the robot gets back."""
     from kflib.motion import motion_from_dict
-    from kflib.pipeline import request_to_motion
+    from kflib.script import travel
+    from kflib.script_pipeline import request_to_script
 
     request = " ".join(str(request).split())[:MAX_REQUEST_CHARS]
     if not request:
@@ -78,14 +79,15 @@ class MotionMaker:
       d.mkdir(parents=True, exist_ok=True)
       out = dict(ok=False, name=name, request=request, reasons=[])
       try:
-        rec = request_to_motion(request, self.llm, request_id=name)
+        rec = request_to_script(request, self.llm, request_id=name)
         out["attempts"] = len(rec.get("attempts") or [])
         if not rec["ok"]:
           out["reasons"] = rec["reasons"]
           return self._done(d, out, t0)
         motion = motion_from_dict(rec["motion"])
         npz = motion.save_npz(d / "motion.npz")
-        (d / "keyframes.json").write_text(json.dumps(rec.get("keyframes"), default=float))
+        (d / "script.json").write_text(json.dumps(rec.get("script"), default=float))
+        out.update(walking=bool(rec.get("walking")), travel=travel(motion))
         policy = self._policy_file.policy_with_motion(self.template, npz, name)
         (d / "policy.json").write_text(json.dumps(policy))
         tilt = self._deploy.max_tilt_deg(npz)

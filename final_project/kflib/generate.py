@@ -203,7 +203,7 @@ def add_gemini(ds: Dataset, requests: list[dict], llm, threads: int = 1) -> dict
 
 def main():
   ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-  ap.add_argument("source", choices=["procedural", "course"])
+  ap.add_argument("source", choices=["procedural", "course", "walking"])
   ap.add_argument("--dataset", required=True)
   ap.add_argument("--n", type=int, default=240, help="procedural: how many seeds to try")
   ap.add_argument("--start", type=int, default=0, help="procedural: first seed")
@@ -214,6 +214,8 @@ def main():
   ds = Dataset(args.dataset)
   if args.source == "procedural":
     print(add_procedural(ds, range(args.start, args.start + args.n), workers=args.workers, chunk=args.chunk))
+  elif args.source == "walking":
+    print(add_procedural_scripts(ds, range(args.start, args.start + args.n), workers=args.workers, chunk=args.chunk))
   else:
     from .course import TRAIN
 
@@ -222,3 +224,109 @@ def main():
 
 if __name__ == "__main__":
   main()
+
+
+# ---------------------------------------------------------------------------- v3: motion scripts (walking)
+def _try_script(motion_id, script_json):
+  """Worker: parse, build and check one script; returns what add() needs (picklable)."""
+  from .script import build_script, parse_script
+
+  segs, errs = parse_script(script_json)
+  if errs:
+    return motion_id, None, None, errs
+  motion, g, errs = build_script(segs)
+  g = dict(g, physics={k: v for k, v in g["physics"].items() if k != "traj"} | {"traj": None})
+  return motion_id, motion, g, errs
+
+
+def script_variants(base_id: str, script_json: dict) -> list[tuple[str, str, dict]]:
+  """The augmented copies of a script: its mirror (left and right swapped)."""
+  from .script import mirror, parse_script, to_json
+
+  segs, errs = parse_script(script_json)
+  return [] if errs else [(f"{base_id}_m", "mirror", to_json(mirror(segs)))]
+
+
+def add_procedural_scripts(ds: Dataset, seeds, workers: int = 1, chunk: int = 32) -> dict:
+  """Procedural walking scripts for these seeds (id walk_<seed>), with their mirrors.
+  Like add_procedural: chunks of seeds, originals then mirrors gated in parallel, added
+  in seed order (so the dataset is the same whatever `workers` is)."""
+  from .procedural import random_script
+  from .script import travel
+
+  total = {"added": 0, "rejected": 0}
+  seeds = list(seeds)
+  pool = cf.ProcessPoolExecutor(workers) if workers > 1 else None
+  run = (lambda f, *its: pool.map(f, *its, chunksize=1)) if pool else map
+  try:
+    for start in range(0, len(seeds), chunk):
+      have = ds.ids()
+
+      def keep(mid, seed, aug, sj, motion, g, errs):
+        if errs:
+          total["rejected"] += 1
+          return False
+        ds.add(mid, motion, source="procedural_walk", group=f"walk_{seed:05d}", gate_result=g,
+               parent=f"walk_{seed:05d}" if aug else "", aug=aug, kind="walking",
+               extra=dict(script=sj, seed=seed, travel=travel(motion), walking=g.get("walking")))
+        total["added"] += 1
+        return True
+
+      bases = [(f"walk_{s:05d}", s, random_script(s)) for s in seeds[start:start + chunk]]
+      todo = [b for b in bases if b[0] not in have]
+      passed = {b[0] for b in bases if b[0] in have}
+      for (mid, seed, sj), (_, motion, g, errs) in zip(todo, run(_try_script, [b[0] for b in todo], [b[2] for b in todo])):
+        if keep(mid, seed, "", sj, motion, g, errs):
+          passed.add(mid)
+      jobs = [(vid, seed, aug, vj) for mid, seed, sj in bases if mid in passed
+              for vid, aug, vj in script_variants(mid, sj) if vid not in have]
+      for (vid, seed, aug, vj), (_, motion, g, errs) in zip(jobs, run(_try_script, [j[0] for j in jobs], [j[3] for j in jobs])):
+        keep(vid, seed, aug, vj, motion, g, errs)
+      print(f"walk seeds {seeds[start]}-{seeds[min(start + chunk, len(seeds)) - 1]}: total {total}", flush=True)
+  finally:
+    if pool:
+      pool.shutdown()
+  return total
+
+
+def add_gemini_scripts(ds: Dataset, requests: list[dict], llm, threads: int = 1) -> dict:
+  """Gemini motion scripts for requests ({"id", "text", "category"}), with their mirrors.
+  Like add_gemini (one thread at a time in the simulator; LLM calls overlap)."""
+  import threading
+
+  from .script import travel
+  from .script_pipeline import request_to_script
+
+  sim_lock = threading.Lock()
+
+  def one(req):
+    with sim_lock:
+      rid = f"gemw_{req['id']}"
+      if rid in ds.ids():
+        return "skipped"
+      rec = request_to_script(req["text"], _LLMOutsideLock(llm, sim_lock), request_id=req["id"])
+      ds.log_request(dict(id=req["id"], text=req["text"], category=req.get("category", ""), ok=rec["ok"],
+                          reasons=rec["reasons"], attempts=rec.get("attempts"), total_s=rec.get("total_s")))
+      if not rec["ok"] or not rec.get("script"):
+        return "failed"
+      added = 0
+      for mid, aug, sj in [(rid, "", rec["script"])] + script_variants(rid, rec["script"]):
+        if mid in ds.ids():
+          continue
+        _, motion, g, errs = _try_script(mid, sj)
+        if errs:
+          if not aug:
+            return "failed on rebuild"
+          continue
+        ds.add(mid, motion, source="gemini_walk", group=rid, gate_result=g, parent=rid if aug else "", aug=aug,
+               kind=req.get("category", ""), request=req["text"],
+               extra=dict(script=sj, travel=travel(motion), walking=g.get("walking"), attempts=rec.get("attempts")))
+        added += 1
+      return f"added {added}"
+
+  results = {}
+  with cf.ThreadPoolExecutor(threads) as ex:
+    for req, res in zip(requests, ex.map(one, requests)):
+      results[req["id"]] = res
+      print(f"{req['id']}: {res}", flush=True)
+  return results

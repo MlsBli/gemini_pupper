@@ -100,16 +100,20 @@ def track(motion_file, mode: str = "plain", policy_path=None) -> dict:
   obs = wrapped.get_observations()
   rec_pos, rec_quat, rec_q, joint_err = [], [], [], []
 
-  def record():
-    rec_pos.append((cmd.robot_anchor_pos_w[0] - origin).cpu().numpy())
-    rec_quat.append(cmd.robot_anchor_quat_w[0].cpu().numpy())
-    rec_q.append(robot.data.joint_pos[0].cpu().numpy())
+  def record():  # copies: on a CPU device .cpu().numpy() would share the simulator's memory
+    rec_pos.append((cmd.robot_anchor_pos_w[0] - origin).cpu().numpy().copy())
+    rec_quat.append(cmd.robot_anchor_quat_w[0].cpu().numpy().copy())
+    rec_q.append(robot.data.joint_pos[0].cpu().numpy().copy())
 
   record()
   worst_pos, worst_tilt, fell_at, wobble_at = 0.0, 0.0, None, None
+  last_frame = int(cmd.time_steps[0])
   for step in range(n_frames - 1):
     with torch.inference_mode():
       obs, *_ = wrapped.step(policy(obs))
+    frame = int(cmd.time_steps[0])
+    wrapped_around = frame < last_frame  # the reference ran out and the task reset the robot to frame 0
+    last_frame = frame
     pos_err = float(torch.linalg.norm(cmd.robot_anchor_pos_w - cmd.anchor_pos_w))
     dot = float(torch.abs((cmd.robot_anchor_quat_w * cmd.anchor_quat_w).sum()))
     tilt = math.degrees(2 * math.acos(min(1.0, dot)))
@@ -118,6 +122,8 @@ def track(motion_file, mode: str = "plain", policy_path=None) -> dict:
       fell_at = (step + 1) * dt
     if wobble_at is None and (pos_err > WOBBLE_POS_M or tilt > WOBBLE_TILT_DEG):
       wobble_at = (step + 1) * dt
+    if wrapped_around:  # (play_motion scores this step too: robot and reference are both at frame 0, no error)
+      continue
     joint_err.append(float(torch.sqrt(torch.mean((robot.data.joint_pos[0] - cmd.joint_pos[0]) ** 2))))
     record()
   env.close()

@@ -15,18 +15,16 @@ clear space, you at the robot with a hand near the e-stop.
 
 ## Once: the laptop
 
-1. **A Python environment with pupper-mjlab**, pinned. This is a durable copy of what the desk tests used:
+1. **A Python environment with pupper-mjlab**, pinned. It's already set up on this laptop: pupper-mjlab
+   cloned to `~\pupper-mjlab` at `aa475e9`, and installed editable into `~\pgt-venv`. To rebuild it:
 
    ```powershell
-   python -m venv $HOME\pgt-venv
+   git clone https://github.com/cs123-stanford/pupper-mjlab $HOME\pupper-mjlab; git -C $HOME\pupper-mjlab checkout aa475e9a393a209b29fd5de7e0ee10f3de643230
    ```
 
    ```powershell
-   & $HOME\pgt-venv\Scripts\python -m pip install scipy "mjlab @ git+https://github.com/cs123-stanford/pupper-mjlab@aa475e9a393a209b29fd5de7e0ee10f3de643230"
+   python -m venv $HOME\pgt-venv; & $HOME\pgt-venv\Scripts\python -m pip install -e $HOME\pupper-mjlab scipy mediapy imageio-ffmpeg pyyaml
    ```
-
-   If that `pip` form fails, clone pupper-mjlab, run `git checkout aa475e9`, then `pip install -e .`
-   inside it.
 
 2. **A template:** any `policy.json` that v2 exported. Run `phase5_deploy.ipynb` once (any held-out
    motion is fine) and download `MyDrive/pupper_general_tracker/robot_tricks/<name>/policy.json`.

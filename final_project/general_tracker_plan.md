@@ -250,6 +250,28 @@ what the tracker is for.**
     lab suite still passes every check it ran (161).
   - **How to run it:** `LIVE_DEMO.md`. Waiting on the TA's OK for the first robot run.
 
+- **2026-12-05, v3 (walking) built** (the student chose option B: a gait layer in the keyframe system, one
+  tracker for everything).
+  - **`kflib/gait.py`:** walking from a velocity command and a style. The feet come from the CS 123
+    trot (1.5 Hz, feet down 2/3 of each cycle), planned ahead: planted feet never slide, each foothold
+    sits under the body at mid-stance, distance = speed × duration, and every walk ends standing.
+    A 4-beat `walk` gait is the slow option.
+  - **`kflib/script.py`:** motion scripts (walk / pose / pause segments), composed and checked. Static
+    balance is only checked while standing; for walking, the tracker's simulation decides. The old
+    keyframe format gives byte-identical motions.
+  - **Prompt and pipeline:** `script_prompt.py` and `script_pipeline.py`.
+  - **Data:** procedural walking scripts and walking request categories.
+  - **Evaluation:** walking accuracy (`zeroshot.travel_tracking`) and walking test sets.
+  - **Wiring:** the demo, the motion server and the robot tool now use scripts. `v3_walking.ipynb`
+    runs the data, a fine-tune from v2, and the evaluation.
+  - **Selftest:** 67/67, with a new part 7.
+  - **Baseline on "walk half a meter, then bow":** v2 walks 0.11 m and falls; plain replay walks
+    0.42 m but tips 28°.
+  - **Bug fixed in `track.py`:** the last recorded frame was the task's reset to frame 0, which zeroed
+    the distance of any walk. In-place results (Phase 4) were unaffected.
+  - **Not built yet:** motions that end in a non-standing pose. That needs the trick controller's
+    start-from-standing behavior changed (`init_duration` and the fade blend from the default pose).
+
 ## Phase 0: confirm the infrastructure supports this (half a day)
 
 Read, don't assume. Answer each question with the file and line that shows it:

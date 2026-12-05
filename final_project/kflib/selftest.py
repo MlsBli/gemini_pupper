@@ -249,6 +249,75 @@ def part6_phase2():
       _check("Dataset never overwrites a motion", True)
 
 
+def part7_walking():
+  print()
+  print("--- 7. v3: walking (gait.py, script.py)")
+  import math as _m
+
+  from . import gait
+  from .procedural import random_script
+  from .script import build_script, compose, gate_script, mirror, parse_script, travel
+  from .script_prompt import EXAMPLES
+
+  for w in (gait.Walk(forward=0.2, duration=2), gait.Walk(forward=0.1, turn=30, duration=3, body_dz=-0.03),
+            gait.Walk(sideways=-0.1, duration=2), gait.Walk(forward=0.08, duration=3, gait="walk")):
+    p = gait.plan(w)
+    f, c = p["feet"], p["contact"]
+    moved = max(float(np.abs(f[i + 1, k] - f[i, k]).max()) for i in range(len(f) - 1) for k in range(4)
+                if c[i, k] and c[i + 1, k])
+    dist = float(np.linalg.norm(np.diff(p["root_pos"][:, :2], axis=0), axis=1).sum())  # along the path (a curve is longer than its chord)
+    want = _m.hypot(w.forward, w.sideways) * w.duration
+    label = f"{w.gait} fwd {w.forward} side {w.sideways} turn {w.turn}"
+    _check(f"walk plan ({label}): goes the distance asked", abs(dist - want) <= 0.02 * max(want, 0.05) + 1e-3,
+           f"{dist:.3f} m vs {want:.3f}")
+    _check(f"walk plan ({label}): turns the angle asked", abs(p["end"][2] - w.turn * w.duration) < 0.5,
+           f"{p['end'][2]:.1f} vs {w.turn * w.duration:.1f} deg")
+    _check(f"walk plan ({label}): planted feet never slide; ends with all feet down", moved < 1e-9 and c[-10:].all(),
+           f"moved {moved:.2e} m")
+  p = gait.plan(gait.Walk(forward=0.2, duration=2))
+  c = p["contact"]
+  _check("trot: diagonal pairs step together (front_r with back_l)", (c[:, 0] == c[:, 3]).all() and (c[:, 1] == c[:, 2]).all())
+
+  m, p = gait.build(gait.Walk(forward=0.2, turn=20, duration=2))
+  rep = md.check_motion(m)
+  _check("walk with IK: every foot reaches its foothold (< 0.5 cm)", gait.foot_errors_cm(m, p) < 0.5, f"{gait.foot_errors_cm(m, p)} cm")
+  _check("walk with IK: joints under 15 rad/s, nothing in the ground", rep["max_joint_speed_rad_s"] < 15
+         and rep["lowest_foot_bottom_m"] > -0.003 and rep["lowest_body_point_m"] > -0.003, str(rep))
+
+  for name, bad, expect in [("an unknown walk field", {"segments": [{"walk": {"speed": 0.2, "duration": 2}}]}, "unknown walk field"),
+                            ("a speed out of range", {"segments": [{"walk": {"forward": 1.0, "duration": 2}}]}, "must be in"),
+                            ("a walk that goes nowhere", {"segments": [{"walk": {"duration": 2}}]}, "pause"),
+                            ("two kinds in one segment", {"segments": [{"walk": {"forward": 0.1, "duration": 1}, "pause": 1}]}, "exactly one")]:
+    _, errs = parse_script(bad)
+    hit = [e for e in errs if expect in e]
+    _check(f"script: {name} is refused with a reason", bool(hit), (hit or errs or ["no error"])[0][:90])
+
+  for req, ex in EXAMPLES.items():
+    segs, errs = parse_script(ex)
+    if errs:
+      _check(f"prompt example '{req}' parses", False, "; ".join(errs)[:100])
+      continue
+    motion, info = compose(segs)
+    g = gate_script(motion, info)
+    _check(f"prompt example '{req}' builds and passes the checks", g["ok"], "; ".join(g["reasons"])[:100])
+  segs, _ = parse_script(EXAMPLES["walk in a circle to the left"])
+  tv = travel(compose(segs)[0])
+  _check("a full circle ends where it started", tv["distance_m"] < 0.05 and abs(tv["heading_deg"]) < 2, str(tv))
+
+  old = parse_keyframes(EXAMPLE_SNEEZE["keyframes"])[0]
+  m_old, _, _ = finalize(build_from_keyframes(old))
+  m_new, _, _ = build_script(parse_script({"keyframes": EXAMPLE_SNEEZE["keyframes"]})[0])
+  _check("the old keyframe format gives exactly the same motion as before", np.array_equal(m_old.joint_pos, m_new.joint_pos))
+
+  segs, _ = parse_script({"segments": [{"walk": {"forward": 0.1, "turn": 30, "duration": 2}}]})
+  a, b = travel(compose(segs)[0]), travel(compose(mirror(segs))[0])
+  _check("mirror: the mirrored walk turns the other way, same distance",
+         abs(a["heading_deg"] + b["heading_deg"]) < 0.5 and abs(a["distance_m"] - b["distance_m"]) < 1e-3, f"{a} vs {b}")
+  _check("procedural scripts: the same seed gives the same script", random_script(3) == random_script(3))
+  ok = sum(not parse_script(random_script(s))[1] for s in range(20))
+  _check("procedural scripts parse (at least 18 of 20 seeds)", ok >= 18, f"{ok}/20")
+
+
 def main():
   ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
   ap.add_argument("--runs", type=Path, help="the benchmark's runs/ folder (on Drive) for part 5")
@@ -258,6 +327,7 @@ def main():
   part3_roundtrip()
   part4_joinable()
   part6_phase2()
+  part7_walking()
   if args.runs:
     part5_regression(args.runs)
   else:

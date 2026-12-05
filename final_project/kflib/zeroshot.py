@@ -88,6 +88,37 @@ def foot_tracking(rows: list[dict], ts, results_dir, label: str = "v1", min_lift
   return out
 
 
+def travel_tracking(rows: list[dict], ts, results_dir, label: str, min_travel_m: float = 0.1,
+                    min_turn_deg: float = 20.0) -> list[dict]:
+  """For motions that walk somewhere (v3): how far and which way the reference goes,
+  against what the robot actually did. Both start at the same pose, so their paths
+  can be compared directly: distance (and its ratio), final heading, and how far the
+  robot's path strays from the reference's at worst."""
+  import numpy as np
+
+  from .dataset import motion_from_npz
+  from .script import travel
+
+  out = []
+  for r in rows:
+    if r["label"] != label or not r.get("verdict"):
+      continue
+    ref = motion_from_npz(ts.motions / f"{r['id']}.npz")
+    want = travel(ref)
+    if want["distance_m"] < min_travel_m and abs(want["heading_deg"]) < min_turn_deg:
+      continue
+    got_m = load_tracked(Path(results_dir) / f"{r['id']}__{label}.json")
+    got = travel(got_m)
+    n = min(len(ref.root_pos), len(got_m.root_pos))
+    stray = float(np.linalg.norm(ref.root_pos[:n, :2] - got_m.root_pos[:n, :2], axis=1).max())
+    out.append(dict(id=r["id"], set=r["set"], verdict=r["verdict"], asked_m=want["distance_m"], done_m=got["distance_m"],
+                    ratio=round(got["distance_m"] / want["distance_m"], 2) if want["distance_m"] >= min_travel_m else None,
+                    asked_turn_deg=want["heading_deg"], done_turn_deg=got["heading_deg"],
+                    heading_error_deg=round(abs((got["heading_deg"] - want["heading_deg"] + 180) % 360 - 180), 1),
+                    worst_stray_cm=round(100 * stray, 1)))
+  return out
+
+
 def figure(rows: list[dict], png, tracker: str | None = None) -> None:
   """Left: share of motions that HOLD UP, per test set and driver. Right: each motion's
   worst tilt, plain replay vs `tracker` (default: the last tracker; below the diagonal =

@@ -104,3 +104,42 @@ def add_new_requests(ts: TestSet, llm, pool_file, train_pool_file, n: int = 30) 
            motion=motion_from_dict(rec["motion"]))
     out["added"] += 1
   return out
+
+
+def add_new_walking_requests(ts: TestSet, llm, pool_file, train_pool_files, n: int = 30) -> dict:
+  """v3, set "4w": new walking requests, written now (after training), unlike any training
+  request; each becomes a checked motion script."""
+  from .request_gen import generate_requests, screen
+  from .script_pipeline import request_to_script
+
+  train_texts = [json.loads(line)["text"] for f in train_pool_files if Path(f).exists()
+                 for line in Path(f).read_text(encoding="utf-8").splitlines()]
+  requests = generate_requests(llm, pool_file, n_total=round(n * 1.3), walking=True)
+  fresh = [r for r in requests if screen(r["text"], train_texts) is None]
+  out = {"requests": len(requests), "not like training": len(fresh), "added": 0, "failed checks": 0}
+  for r in fresh:
+    if out["added"] >= n:
+      break
+    rid = f"neww_{r['id']}"
+    if rid in ts.ids():
+      out["added"] += 1
+      continue
+    rec = request_to_script(r["text"], llm, request_id=r["id"])
+    if not rec["ok"]:
+      out["failed checks"] += 1
+      continue
+    ts.add(dict(id=rid, set="4w", source="gemini_walk_new", kind=r["category"], request=r["text"],
+                walking=bool(rec.get("walking")), travel=rec.get("travel")), motion=motion_from_dict(rec["motion"]))
+    out["added"] += 1
+  return out
+
+
+def add_held_out_walks(ts: TestSet, ds, n: int = 30) -> int:
+  """v3, set "4v": validation-split walking originals from a dataset (never trained on)."""
+  rows = [r for r in ds.rows()
+          if r["split"] == "val" and not r["aug"] and r["source"] in ("procedural_walk", "gemini_walk")]
+  added = 0
+  for r in sorted(rows, key=lambda r: r["id"])[:n]:
+    added += ts.add(dict(id=f"val_{r['id']}", set="4v", source=r["source"], kind=r["kind"], request=r["request"]),
+                    npz_from=ds.motions / f"{r['id']}.npz")
+  return added

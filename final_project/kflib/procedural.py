@@ -113,3 +113,61 @@ def random_keyframes(seed: int, cfg: ProcConfig = ProcConfig()) -> list[dict]:
       t = add(t + rng.uniform(*cfg.move_s), None)
   items.append({"t": round(t + rng.uniform(*cfg.move_s), 3), "pose": "stand"})
   return items
+
+
+# ---------------------------------------------------------------------------- v3: walking scripts
+@dataclasses.dataclass
+class ScriptConfig:
+  n_segments: tuple[int, int] = (1, 4)
+  p_walk: float = 0.6  # each segment: a walk, a pose (in place) or a pause
+  p_pose: float = 0.3
+  p_slow_walk: float = 0.2  # the 4-beat "walk" gait instead of the trot
+  max_total_s: float = 15.0
+
+
+def random_script(seed: int, cfg: ScriptConfig = ScriptConfig()) -> dict:
+  """One random motion script (kflib.script's JSON format): walks with random speed,
+  direction, turning and style, short in-place moves (random_keyframes), and pauses.
+  The same seed always gives the same script."""
+  from .gait import LIMITS
+
+  rng = np.random.default_rng(seed + 1_000_003)  # a different stream from random_keyframes(seed)
+  segs, total = [], 0.0
+
+  def u(key, frac=1.0):
+    lo, hi = LIMITS[key]
+    return float(rng.uniform(lo * frac, hi * frac))
+
+  for i in range(rng.integers(cfg.n_segments[0], cfg.n_segments[1] + 1)):
+    r = rng.random()
+    if r < cfg.p_walk:
+      slow = rng.random() < cfg.p_slow_walk
+      walk = {"duration": round(float(rng.uniform(1.5, 4.0)), 2), "gait": "walk" if slow else "trot"}
+      if rng.random() < 0.8:
+        walk["forward"] = round(float(rng.uniform(-0.1, 0.1)) if slow else u("forward", 0.9), 3)
+      if rng.random() < 0.3:
+        walk["sideways"] = round(u("sideways", 0.8), 3)
+      if rng.random() < 0.5 or not (walk.get("forward") or walk.get("sideways")):
+        walk["turn"] = round(u("turn", 0.8), 1)
+      style = {}
+      for key, p in (("body_dz", 0.4), ("pitch", 0.3), ("roll", 0.2), ("sway", 0.25), ("bob", 0.2),
+                     ("step_height", 0.5)):
+        if rng.random() < p:
+          style[key] = round(u(key, 0.8) if key not in ("step_height",) else float(rng.uniform(0.025, 0.06)), 3)
+      if rng.random() < 0.2:
+        style["cadence"] = round(float(rng.uniform(1.0, 2.2)), 2)
+      seg = {"walk": walk, "style": style}
+      d = walk["duration"]
+    elif r < cfg.p_walk + cfg.p_pose:
+      items = random_keyframes(seed * 7 + i, ProcConfig(n_moves=(1, 2)))
+      seg, d = {"pose": items}, items[-1]["t"]
+    else:
+      d = round(float(rng.uniform(0.2, 1.0)), 2)
+      seg = {"pause": d}
+    if total + d > cfg.max_total_s:
+      break
+    segs.append(seg)
+    total += d
+  if not any("walk" in s for s in segs):  # every procedural script walks at least once
+    segs.insert(0, {"walk": {"forward": round(u("forward", 0.6), 3), "duration": 2.0}, "style": {}})
+  return {"segments": segs}

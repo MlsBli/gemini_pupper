@@ -2,7 +2,8 @@
 
 New for the TA demo notebook (demo_zero_shot.ipynb). The whole chain, in simulation:
 
-  1. Gemini writes the motion as keyframes; the gate checks it (kflib.pipeline)
+  1. Gemini writes the motion as a script: walking, poses and pauses (kflib.script);
+     the checks answer in sentences, up to 3 attempts (kflib.script_pipeline)
   2. the general tracker plays it (pupper-mjlab's simulation, kflib.track), and so
      does plain open-loop replay, for comparison
   3. a side-by-side video of the reference, plain replay and the tracker, drawn from
@@ -45,13 +46,14 @@ def render(motions: list, labels: list[str], out_mp4, width: int = 360, height: 
 def run(request: str, llm, checkpoint, out_dir) -> dict:
   """The whole chain for one request. Returns what happened, and the video's path."""
   from .motion import make_motion, motion_from_dict
-  from .pipeline import request_to_motion
   from .prompt import parse_json
+  from .script import travel
+  from .script_pipeline import request_to_script
   from .track import track
 
   out = Path(out_dir)
   out.mkdir(parents=True, exist_ok=True)
-  rec = request_to_motion(request, llm)
+  rec = request_to_script(request, llm)
   plan = ""
   try:
     plan = str(parse_json(rec["attempts"][-1]["text"]).get("plan", ""))
@@ -63,14 +65,15 @@ def run(request: str, llm, checkpoint, out_dir) -> dict:
     return result
   reference = motion_from_dict(rec["motion"])
   npz = reference.save_npz(out / "motion.npz")
-  result.update(npz=str(npz), duration_s=round(reference.duration, 1))
+  result.update(npz=str(npz), duration_s=round(reference.duration, 1), walking=bool(rec.get("walking")),
+                travel=travel(reference))
   played = {}
   tracker_mode = "json" if str(checkpoint).endswith(".json") else "checkpoint"  # a .pt, or an exported policy.json
   for label, mode, policy in (("general tracker", tracker_mode, checkpoint), ("plain replay", "plain", None)):
     r = track(npz, mode, policy)
     t = r.pop("tracked")
     played[label] = make_motion(t["root_pos"].astype(float), t["root_quat"].astype(float), t["joint_pos"].astype(float))
-    result[label] = dict(r, paw=paw_lift(reference, played[label]))
+    result[label] = dict(r, paw=paw_lift(reference, played[label]), travel=travel(played[label]))
 
   def tag(label):
     r = result[label]
@@ -87,12 +90,17 @@ def describe(result: dict) -> str:
   lines = [f"request: {result['request']}"]
   if result.get("plan"):
     lines.append(f"Gemini's plan: {result['plan']}")
-  lines.append(f"keyframes: {result['attempts']} attempt(s); the gate "
+  lines.append(f"script: {result['attempts']} attempt(s); the checks "
                + ("passed" if result["gate_ok"] else "did not pass: " + "; ".join(result["reasons"])[:300]))
+  walks = result.get("walking")
+  if walks:
+    tv = result["travel"]
+    lines.append(f"the reference walks {tv['distance_m']} m and turns {tv['heading_deg']} deg")
   for label in ("general tracker", "plain replay"):
     r = result.get(label)
     if r:
-      paw = r.get("paw")
+      paw, tv = r.get("paw"), r.get("travel") or {}
       lines.append(f"{label:16} {r['verdict']:9} worst {r['pos_cm']} cm, {r['tilt_deg']} deg"
+                   + (f" | walked {tv['distance_m']} m, turned {tv['heading_deg']} deg" if walks else "")
                    + (f" | {paw['foot']} paw up {paw['done_cm']} of {paw['asked_cm']} cm" if paw else ""))
   return "\n".join(lines)

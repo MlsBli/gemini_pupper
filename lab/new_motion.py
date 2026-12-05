@@ -3,17 +3,16 @@
 Two tools, so a person says yes before Pupper does something it has never done:
 
     prepare_new_motion(description)  asks the motion server (final_project/motion_server.py,
-                                                                      on the laptop) for a motion. The server writes the
-                                                                      keyframes with Gemini, checks them, builds the
-                                                                      tracker's policy.json with the motion inside, and
-                                                                      plays that exact file in simulation: only a motion
-                                                                      the policy HOLDS UP on comes back. Here it's checked
-                                                                      again (the robot's own validator), loaded as an
-                                                                      inactive trick controller, and kept, ready. Nothing
-                                                                      moves. Takes about a minute.
+                                     on the laptop) for a motion. The server writes it with
+                                     Gemini (walking, poses, pauses), checks it, builds the
+                                     tracker's policy.json with the motion inside, and plays
+                                     that exact file in simulation: only a motion the policy
+                                     HOLDS UP on comes back. Here it's checked again (the
+                                     robot's own validator), loaded as an inactive trick
+                                     controller, and kept, ready. Nothing moves. About a minute.
     play_new_motion(name)            plays a prepared motion, like any policy trick
-                                                                      (play_policy_trick: the trick's controller takes the
-                                                                      legs, plays, and hands back to locomotion).
+                                     (play_policy_trick: the trick's controller takes the
+                                     legs, plays, and hands back to locomotion).
 
 Loading at runtime uses the robot's own path for a controller the launch missed
 (spawn_controllers.spawn, as robot_api.switch_to does), with the parameters the
@@ -63,7 +62,7 @@ def server_url() -> str:
 def ask_server(url: str, description: str) -> dict:
     """POST the request to the motion server; its answer (or why it couldn't be reached)."""
     req = urllib.request.Request(f"{url}/motion", data=json.dumps({"request": description}).encode(),
-                                                              headers={"Content-Type": "application/json"})
+                                 headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=PREPARE_TIMEOUT_S) as r:
             return json.loads(r.read())
@@ -99,7 +98,7 @@ def install(reply: dict, description: str) -> Trick:
         start_pose="standing", end_pose="standing", max_body_angle_deg=60)))
     if VALIDATOR.exists():
         check = subprocess.run([sys.executable, str(VALIDATOR), "--validate-only", str(d / "policy.json")],
-                                                      capture_output=True, text=True)
+                               capture_output=True, text=True)
         if check.returncode != 0:
             raise ValueError("the robot's policy validator rejected it: " + (check.stdout + check.stderr).strip()[-200:])
     trick = load_tricks(NEW_DIR)[name]
@@ -131,9 +130,11 @@ async def prepare_new_motion(robot: Robot, description: str) -> Result:
     READY.pop(trick.name, None)
     READY[trick.name] = trick
     sim = reply.get("sim") or {}
-    return Result(True, f"new motion '{trick.name}' is ready ({trick.duration:.1f} s long); in simulation the tracker "
-                                            f"held it within {sim.get('pos_cm')} cm and {sim.get('tilt_deg')} deg. Nothing has moved yet: "
-                                            "ask the user whether to play it now, and only call play_new_motion if they say yes.")
+    tv = reply.get("travel") or {}
+    walks = f" It walks {tv.get('distance_m')} m and turns {tv.get('heading_deg')} deg." if reply.get("walking") else ""
+    return Result(True, f"new motion '{trick.name}' is ready ({trick.duration:.1f} s long).{walks} In simulation the "
+                        f"tracker held it within {sim.get('pos_cm')} cm and {sim.get('tilt_deg')} deg. Nothing has moved "
+                        "yet: ask the user whether to play it now, and only call play_new_motion if they say yes.")
 
 
 async def play_new_motion(robot: Robot, name: str = "") -> Result:
@@ -152,11 +153,13 @@ async def play_new_motion(robot: Robot, name: str = "") -> Result:
 @tool(
     "prepare_new_motion",
     "Work out a brand-new motion that Pupper has never done, from a description, and get it ready to play. "
-    "Use it ONLY when the user asks for a motion that none of your other tools or tricks does. It takes about "
-    "a minute, so first tell the user you're working it out and that it takes a minute. It does not move "
-    "Pupper: when it's ready, tell the user and ask whether to play it.",
+    "It can walk in a particular way (sneaking, prancing, waddling, along a curve or a circle) and combine "
+    "walking with moves in place (walk over, bow, walk back). Use it ONLY when the user asks for a motion that "
+    "none of your other tools or tricks does; plain walking or turning uses your walking tools. It takes about "
+    "a minute, so first tell the user you're working it out. It does not move Pupper: when it's ready, tell the "
+    "user (and how far it will walk, if it walks: Pupper needs that much clear space) and ask whether to play it.",
     description=Param("string", "What Pupper should do, in the user's words plus any numbers they gave, "
-                                                            "e.g. 'lift the front left paw 4 cm and wave it twice'"),
+                                "e.g. 'lift the front left paw 4 cm and wave it twice'"),
 )
 async def prepare_new_motion_tool(robot: Robot, description: str) -> Result:
     return await prepare_new_motion(robot, description)
